@@ -87,6 +87,7 @@ const restAPI = createRestAPI({
   wsServer,
   livekitClient,
   elixirClient,
+  sharedSecret: config.sharedSecret,
 });
 
 const httpServer = restAPI.start(config.httpPort);
