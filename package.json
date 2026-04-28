@@ -1,7 +1,7 @@
 {
   "name": "characterbridge",
   "version": "1.0.0",
-  "description": "CharacterBridge — Node.js middleware connecting SillyTavern to LiveKit/VoiceUI",
+  "description": "CharacterBridge — Generic SillyTavern ↔ LiveKit/Frontend Bridge",
   "type": "module",
   "main": "server.js",
   "scripts": {
@@ -9,10 +9,7 @@
     "test": "node --test lib/*.test.js"
   },
   "dependencies": {
-    "ws": "8.18.0",
-    "express": "4.21.2",
-    "livekit-server-sdk": "2.9.1",
-    "undici": "7.3.0"
+    "ws": "8.18.0"
   },
   "devDependencies": {},
   "license": "MIT"
