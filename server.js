@@ -1,117 +1,64 @@
 /**
  * CharacterBridge — Entry point.
- * Wires all components together and handles graceful shutdown.
+ *
+ * Generic SillyTavern ↔ Frontend Bridge.
+ * Loads config, starts the WebSocket server, and registers frontend plugins
+ * via the plugin interface in lib/frontend-manager.js.
+ *
+ * LiveKit, Elixir, TTS/STT, and voicemode hooks are NOT wired here.
+ * They will be added as separate plugin modules in follow-up issues.
  */
 
-import { createWSServer } from './lib/websocket-server.js';
-import { createRouter } from './lib/websocket-router.js';
-import { createLiveKitClient } from './lib/livekit-client.js';
-import { createRestAPI } from './lib/rest-api.js';
-import { createElixirClient } from './lib/elixir-client.js';
-import { InventoryCache } from './lib/inventory-cache.js';
-import { PersonaMap } from './lib/persona-map.js';
 import { loadConfig } from './lib/config.js';
 import { log } from './lib/logger.js';
+import { createWebSocketBridge } from './lib/websocket.js';
 
-// --- Load config (will throw on missing required vars) ---
+// ---------------------------------------------------------------------------
+// Load config (will throw + exit on missing required vars)
+// ---------------------------------------------------------------------------
+
 let config;
 try {
   config = loadConfig();
 } catch (err) {
-  log('error', 'Failed to load configuration', { error: err.message });
+  process.stderr.write(JSON.stringify({
+    ts: new Date().toISOString(), level: 'error',
+    msg: 'Failed to load configuration', error: err.message,
+  }) + '\n');
   process.exit(1);
 }
 
-// --- Shared state ---
-const inventory = new InventoryCache();
-const personaMap = new PersonaMap();
+// ---------------------------------------------------------------------------
+// Bootstrap WebSocket bridge
+//
+// Plugin loaders can be registered here once they exist, e.g.:
+//   import { createLiveKitPlugin } from './lib/plugins/livekit-plugin.js';
+//   const livekitPlugin = createLiveKitPlugin({ ... });
+//   pluginLoaders.push(livekitPlugin);
+// ---------------------------------------------------------------------------
 
-// --- Elixir client ---
-const elixirClient = createElixirClient({ baseUrl: config.elixirUrl });
-
-// --- LiveKit client ---
-const livekitClient = createLiveKitClient({
-  url: config.livekitUrl,
-  apiKey: config.livekitApiKey,
-  apiSecret: config.livekitApiSecret,
-  room: config.livekitRoom,
-  onData: (payload) => {
-    // Data from LiveKit room (user text, commands) → forward to ST
-    log('debug', 'livekit→ST: data received', { type: payload?.type });
-    if (payload?.type === 'user_message') {
-      wsServer.safeSend({
-        type: 'user_input',
-        data: {
-          text: payload.text,
-          participant: payload.participant,
-          persona: personaMap.getPersona(payload.participant),
-        },
-      });
-    } else if (payload?.type === 'set_persona') {
-      personaMap.setMapping(payload.participant, payload.persona);
-    } else if (payload?.type === 'remove_persona') {
-      personaMap.removeMapping(payload.participant);
-    }
-  },
-});
-
-// --- Packet router ---
-const router = createRouter({
-  inventoryCache: inventory,
-  livekitClient,
-  elixirClient,
-  livekitRoom: config.livekitRoom,
-});
-
-// --- WebSocket server (ST extension) ---
-const wsServer = createWSServer({
+const bridge = createWebSocketBridge({
   port: config.wsPort,
-  sharedSecret: config.sharedSecret,
-  onPacket: (packet) => router.handlePacket(packet),
-  onClientConnected: () => log('info', 'ST extension connected'),
-  onClientDisconnected: () => log('info', 'ST extension disconnected'),
+  sharedSecret: config.sharedSecret || undefined,
+  pluginLoaders: [],
 });
 
-// --- STT result handler ---
-elixirClient.onSTTResult((result) => {
-  log('info', 'STT result → ST', { text: result?.text?.substring(0, 50) });
-  wsServer.safeSend({
-    type: 'stt_result',
-    data: result,
-  });
-});
+// ---------------------------------------------------------------------------
+// Graceful shutdown
+// ---------------------------------------------------------------------------
 
-// --- REST API ---
-const restAPI = createRestAPI({
-  inventoryCache: inventory,
-  wsServer,
-  livekitClient,
-  elixirClient,
-  sharedSecret: config.sharedSecret,
-});
-
-const httpServer = restAPI.start(config.httpPort);
-
-// --- Connect to LiveKit ---
-livekitClient.connect().catch((err) => {
-  log('error', 'Initial LiveKit connection failed', { error: err.message });
-});
-
-// --- Graceful shutdown ---
 let shuttingDown = false;
 
 async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
-  log('info', `Shutting down on ${signal}`);
+  log('info', `[Bootstrap] Shutting down on ${signal}`);
 
   try {
-    wsServer.close();
-    await livekitClient.disconnect();
-    httpServer.close();
-    log('info', 'Shutdown complete');
+    bridge.close();
+    log('info', '[Bootstrap] Shutdown complete');
   } catch (err) {
-    log('error', 'Error during shutdown', { error: err.message });
+    log('error', '[Bootstrap] Error during shutdown', { error: err.message });
   }
 
   process.exit(0);
@@ -120,8 +67,15 @@ async function shutdown(signal) {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
-log('info', 'CharacterBridge started', {
-  wsPort: config.wsPort,
-  httpPort: config.httpPort,
-  livekitRoom: config.livekitRoom,
+process.on('uncaughtException', (err) => {
+  log('error', '[Bootstrap] Uncaught exception', { error: err.message, stack: err.stack });
+  shutdown('uncaughtException');
 });
+
+process.on('unhandledRejection', (reason) => {
+  log('error', '[Bootstrap] Unhandled rejection', {
+    reason: reason instanceof Error ? reason.message : String(reason),
+  });
+});
+
+log('info', '[Bootstrap] CharacterBridge started', { wsPort: config.wsPort });
