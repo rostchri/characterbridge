@@ -12,6 +12,7 @@ import { InventoryCache } from './lib/inventory-cache.js';
 import { PersonaMap } from './lib/persona-map.js';
 import { loadConfig } from './lib/config.js';
 import { log } from './lib/logger.js';
+import { createChatroomFrontendPlugin } from './lib/plugins/chatroom-frontend.js';
 
 // --- Load config (will throw on missing required vars) ---
 let config;
@@ -97,6 +98,38 @@ livekitClient.connect().catch((err) => {
   log('error', 'Initial LiveKit connection failed', { error: err.message });
 });
 
+// ---------------------------------------------------------------------------
+// Optional: Chatroom frontend plugin
+//
+// Activated when both CHATROOM_FRONTEND_PORT and CHATROOM_FRONTEND_SHARED_SECRET
+// are set. Opens a WS server on the given port so downstream frontend clients
+// (e.g. an Elixir adapter) can connect and receive bridge packets in real time.
+//
+// Inbound packets from the frontend client (user_message, command) are forwarded
+// to the same onPacket handler as ST extension packets.
+// ---------------------------------------------------------------------------
+
+/** @type {ReturnType<typeof createChatroomFrontendPlugin>|null} */
+let chatroomPlugin = null;
+
+const chatroomPort = parseInt(process.env.CHATROOM_FRONTEND_PORT, 10);
+const chatroomSecret = process.env.CHATROOM_FRONTEND_SHARED_SECRET;
+
+if (chatroomPort && chatroomSecret) {
+  chatroomPlugin = createChatroomFrontendPlugin({
+    port: chatroomPort,
+    sharedSecret: chatroomSecret,
+    logger: { log },
+    packetHandler: (packet) => router.handlePacket(packet),
+  });
+
+  chatroomPlugin.init().catch((err) => {
+    log('error', 'Failed to start chatroom frontend plugin', { error: err.message });
+  });
+} else {
+  log('info', 'Chatroom frontend plugin disabled (CHATROOM_FRONTEND_PORT / CHATROOM_FRONTEND_SHARED_SECRET not set)');
+}
+
 // --- Graceful shutdown ---
 let shuttingDown = false;
 
@@ -109,6 +142,7 @@ async function shutdown(signal) {
     wsServer.close();
     await livekitClient.disconnect();
     httpServer.close();
+    if (chatroomPlugin) await chatroomPlugin.shutdown();
     log('info', 'Shutdown complete');
   } catch (err) {
     log('error', 'Error during shutdown', { error: err.message });
